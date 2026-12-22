@@ -4176,11 +4176,6 @@ local function initialiseAntiKick()
 	end
 end
 
-local function boost()
-	-- loadWithTimeout so an unreachable CDN can't hang this thread indefinitely
-	loadWithTimeout("https://raw.githubusercontent.com/SiriusSoftwareLtd/Sirius/refs/heads/request/boost.lua")
-end
-
 local function start()
 	if siriusValues.releaseType == "Experimental" then -- Make this more secure.
 		if not Pro then
@@ -4197,7 +4192,6 @@ local function start()
 	sortActions()
 	initialiseAntiKick()
 	checkLastVersion()
-	task.spawn(boost)
 
 	smartBar.Time.Text = os.date("%H") .. ":" .. os.date("%M")
 
