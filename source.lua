@@ -4231,32 +4231,6 @@ local function start()
 		closeSmartBar()
 	end
 
-	-- Analytics. loadWithTimeout instead of a bare HttpGet: this sits on the startup path and an
-	-- unreachable raw.githubusercontent used to stall it for the full HTTP timeout. Sampled to
-	-- roughly 1 in 10 launches, matching Rayfield.
-	if math.random(10) == 1 then
-		task.spawn(function()
-			local Analytics = loadWithTimeout("https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/refs/heads/main/reporter.lua")
-			if not Analytics then
-				return
-			end
-
-			pcall(function()
-				local reporter = Analytics.new({
-					url = "https://rayfield-collect.sirius-software-ltd.workers.dev",
-					token = "e5b910510792f6604f36a3dd4a3be739da07e2b5f0f502acbc4282afbfc2706a",
-					product_name = "Sirius",
-					category = "Script",
-				})
-
-				reporter:windowCreated({
-					script_name = "Sirius",
-					script_version = siriusValues.siriusVersion,
-				})
-			end)
-		end)
-	end
-
 	-- Chat Spy is built on the legacy chat system, which Roblox retired. Rather than appearing
 	-- switched on while doing nothing, say so once.
 	if settingValue("Chat Spy") and not legacyChatActive then
