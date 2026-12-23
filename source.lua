@@ -3452,7 +3452,9 @@ local function createPlayer(player)
 
 	newPlayer.DisplayName.TextTransparency = 0
 	newPlayer.DisplayName.TextScaled = true
-	newPlayer.DisplayName.FontFace.Weight = Enum.FontWeight.Medium
+	-- FontFace hands back a copy, so changing its Weight in place never reaches the label
+	local nameFont = newPlayer.DisplayName.FontFace
+	newPlayer.DisplayName.FontFace = Font.new(nameFont.Family, Enum.FontWeight.Medium, nameFont.Style)
 	newPlayer.DisplayName.Text = player.DisplayName
 	newPlayer.Avatar.Image = "https://www.roblox.com/headshot-thumbnail/image?userId=" .. player.UserId .. "&width=420&height=420&format=png"
 
