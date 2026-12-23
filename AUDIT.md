@@ -217,7 +217,7 @@ Latent — no current caller reaches it — but one refactor away from live.
 ## Fixed — repo
 
 `rokit.toml`, `.luaurc`, `selene.toml`, `sirius.yml` (selene std: Roblox + the executor globals),
-`stylua.toml`, `.gitignore`, a CI workflow running format/lint/analyze, and a real README.
+`stylua.toml`, `.gitignore`, `scripts/check.sh` running format/compile/lint/analyze, and a real README.
 
 ---
 
@@ -246,7 +246,7 @@ wants its own change.
 `LinearVelocity`/`AlignOrientation`/`AngularVelocity`. A behavioural change to flight feel that
 needs in-game testing to tune.
 
-**Formatting.** `stylua` config is committed and CI checks it, applied as its own commit so the
+**Formatting.** `stylua` config is committed and `scripts/check.sh` checks it, applied as its own commit so the
 bugfix diff stayed readable.
 
 **The `Region` field on the Home panel** is still a hardcoded `"Unable to retrieve region"`
