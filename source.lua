@@ -102,58 +102,6 @@ local gameSettings = UserSettings():GetService("UserGameSettings")
 
 local useStudio = runService:IsStudio()
 
--- Loads and executes a function hosted on a remote URL, cancelling the request if the URL
--- takes too long to respond. Ported from Rayfield so a slow CDN can't stall startup.
-local function loadWithTimeout(url, timeout)
-	assert(type(url) == "string", "Expected string, got " .. type(url))
-	timeout = timeout or 5
-	local requestCompleted = false
-	local success, result = false, nil
-
-	local requestThread = task.spawn(function()
-		local fetchSuccess, fetchResult = pcall(game.HttpGet, game, url)
-		-- A "successful" request can still come back empty
-		if not fetchSuccess or #fetchResult == 0 then
-			if fetchSuccess and #fetchResult == 0 then
-				fetchResult = "Empty response"
-			end
-			success, result = false, fetchResult
-			requestCompleted = true
-			return
-		end
-
-		local execSuccess, execResult = pcall(function()
-			return loadstring(fetchResult)()
-		end)
-		success, result = execSuccess, execResult
-		requestCompleted = true
-	end)
-
-	local timeoutThread = task.delay(timeout, function()
-		if not requestCompleted then
-			warn("Sirius | Request for " .. url .. " timed out after " .. tostring(timeout) .. " seconds")
-			task.cancel(requestThread)
-			result = "Request timed out"
-			requestCompleted = true
-		end
-	end)
-
-	while not requestCompleted do
-		task.wait()
-	end
-
-	if coroutine.status(timeoutThread) ~= "dead" then
-		task.cancel(timeoutThread)
-	end
-
-	if not success then
-		warn("Sirius | Failed to process " .. tostring(url) .. ": " .. tostring(result))
-		return nil
-	end
-
-	return result
-end
-
 -- Every connection Sirius opens is registered here so teardown can close all of them at once.
 local connections = {}
 local function track(connection)
