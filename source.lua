@@ -820,7 +820,7 @@ local siriusSettings = {
 			},
 			{
 				name = "Intelligent HTTP Interception",
-				description = "Block external HTTP/HTTPS requests from being sent/recieved and ask you before allowing it to run.",
+				description = "Ask you before a script sends a web request with your executor's request function. game:HttpGet and game:HttpPost aren't checked.",
 				settingType = "Boolean",
 				minimumLicense = "Essential",
 				current = true,
@@ -955,32 +955,23 @@ local toggle = UI.Toggle
 local toastsContainer = UI.Toasts
 
 -- Interface Caching
--- Reset per run: carrying a previous session's list over means closing Home re-enables
--- interfaces the current experience never had open.
-env.cachedInGameUI = {}
-env.cachedCoreUI = {}
+-- What Home has hidden. Local to this run, so that running Sirius again can't empty the lists
+-- before the old copy's teardown has restored from them.
+local cachedInGameUI = {}
+local cachedCoreUI = {}
 
 -- Malicious Behavior Prevention
 --
--- Both interception hooks replace a global, so a second execution would otherwise wrap
--- Sirius' own wrapper and show one prompt per run. The pristine functions are stashed under
--- a sentinel on first run and re-read on every run after that, so re-executing is idempotent.
+-- The originals are held in locals only: anything left in getgenv() lets a script call straight
+-- past the prompt. Running Sirius again wraps the previous run's hook, which passes everything
+-- through once its interface has been destroyed.
 local indexSetClipboard = "setclipboard"
 
 -- Widened to match Rayfield: several executors only expose their request function under a
 -- namespace, and the old two-entry check left originalRequest nil on those.
-local index = (http_request and "http_request") or "request"
-local rawRequest = env.request or env.http_request or (env.http and env.http.request) or (env.syn and env.syn.request) or (env.fluxus and env.fluxus.request)
-
-if env.siriusOriginals == nil then
-	env.siriusOriginals = {
-		request = rawRequest,
-		setclipboard = env[indexSetClipboard],
-	}
-end
-
-local originalRequest = env.siriusOriginals.request
-local originalSetClipboard = env.siriusOriginals.setclipboard
+local originalRequest = env.request or env.http_request or (env.http and env.http.request) or (env.syn and env.syn.request) or (env.fluxus and env.fluxus.request)
+local originalSetClipboard = env[indexSetClipboard]
+env.siriusOriginals = nil -- left behind by earlier versions
 
 -- put this into siriusValues, like the fps and ping shit
 local suppressedSounds = {}
@@ -988,7 +979,6 @@ local soundSuppressionNotificationCooldown = 0
 local soundInstances = {}
 local trackedSounds = {} -- [Sound] = true, replaces the linear table.find scan
 local trackedText = {} -- [TextLabel|TextButton] = true
-local cachedIds = {}
 local cachedText = {}
 
 if not legacyChatActive then
@@ -1057,15 +1047,17 @@ local function fetchFromCDN(path, write, savePath)
 	return file
 end
 
-local function storeOriginalText(element)
-	if originalTextValues[element] == nil then
-		originalTextValues[element] = element.Text
-	end
+local function anonymiseText(element, replacement)
+	originalTextValues[element] = { original = element.Text, replacement = replacement }
+	element.Text = replacement
 end
 
 local function undoAnonymousChanges()
-	for element, originalText in pairs(originalTextValues) do
-		element.Text = originalText
+	for element, saved in pairs(originalTextValues) do
+		-- A label the game has rewritten since keeps what it says now
+		if element.Text == saved.replacement then
+			element.Text = saved.original
+		end
 	end
 end
 
@@ -2479,23 +2471,23 @@ local function openHome()
 
 	local playerGui = localPlayer:FindFirstChildWhichIsA("PlayerGui")
 
-	table.clear(env.cachedInGameUI)
+	table.clear(cachedInGameUI)
 
 	if playerGui then
 		for _, inGameUI in ipairs(playerGui:GetChildren()) do
 			if inGameUI:IsA("ScreenGui") and inGameUI.Enabled and inGameUI ~= UI then
-				table.insert(env.cachedInGameUI, inGameUI)
+				table.insert(cachedInGameUI, inGameUI)
 				inGameUI.Enabled = false
 			end
 		end
 	end
 
-	table.clear(env.cachedCoreUI)
+	table.clear(cachedCoreUI)
 
 	for _, coreUI in ipairs({ "PlayerList", "Chat", "EmotesMenu", "Health", "Backpack" }) do
 		local coreSuccess, enabled = pcall(starterGui.GetCoreGuiEnabled, starterGui, Enum.CoreGuiType[coreUI])
 		if coreSuccess and enabled then
-			table.insert(env.cachedCoreUI, coreUI)
+			table.insert(cachedCoreUI, coreUI)
 			pcall(starterGui.SetCoreGuiEnabled, starterGui, Enum.CoreGuiType[coreUI], false)
 		end
 	end
@@ -2587,17 +2579,17 @@ local function closeHome()
 
 	-- Instances, not names. Matching by name re-enabled any interface sharing a name with one we
 	-- hid, and the old nested loop walked the whole PlayerGui once per cached entry.
-	for _, cachedUI in ipairs(env.cachedInGameUI) do
+	for _, cachedUI in ipairs(cachedInGameUI) do
 		if cachedUI.Parent then
 			cachedUI.Enabled = true
 		end
 	end
-	table.clear(env.cachedInGameUI)
+	table.clear(cachedInGameUI)
 
-	for _, coreUI in ipairs(env.cachedCoreUI) do
+	for _, coreUI in ipairs(cachedCoreUI) do
 		pcall(starterGui.SetCoreGuiEnabled, starterGui, Enum.CoreGuiType[coreUI], true)
 	end
-	table.clear(env.cachedCoreUI)
+	table.clear(cachedCoreUI)
 
 	removeReverbs(0.5)
 
@@ -2790,7 +2782,15 @@ local function createScript(result)
 end
 
 local function extractDomain(link)
-	local domainToReturn = link:match("([%w-_]+%.[%w-_%.]+)")
+	-- Only the host counts. In https://discord.com@evil.example/ everything up to the @ is a
+	-- username, and the request goes to evil.example.
+	local authority = link:match("://([^/?#]*)") or link:match("^[^/?#]*")
+	-- HTTP libraries disagree on where a host with a backslash in it ends, so show the whole link
+	if authority:find("\\", 1, true) then
+		return nil
+	end
+
+	local domainToReturn = authority:gsub("^.*@", ""):match("([%w-_]+%.[%w-_%.]+)")
 	return domainToReturn
 end
 
@@ -2944,11 +2944,8 @@ local function securityDetection(title, content, link, gradient, actions)
 	return decision
 end
 
--- Only install the interception hooks if there's something real to fall back to; the old code
--- replaced the global unconditionally, so on an executor without a request function the
--- replacement ended up calling nil.
-if originalRequest then
-	env[index] = function(data)
+local function interceptRequest(originalRequest)
+	return function(data)
 		-- Callers can pass anything; the old code indexed data.Url straight away
 		if type(data) ~= "table" then
 			return originalRequest(data)
@@ -2990,12 +2987,41 @@ if originalRequest then
 			Body = "",
 		}
 	end
+end
 
-	-- Executors expose the same function under several names; keep them all pointing at the hook
-	for _, alias in ipairs({ "request", "http_request" }) do
-		if env[alias] then
-			env[alias] = env[index]
+-- Only install the interception hooks if there's something real to fall back to; the old code
+-- replaced the global unconditionally, so on an executor without a request function the
+-- replacement ended up calling nil.
+if originalRequest then
+	local hadGlobal = env.request or env.http_request
+
+	-- Every name a script can reach a request function by, each wrapping its own original
+	for _, target in ipairs({ { "request" }, { "http_request" }, { "request", "syn" }, { "request", "http" }, { "request", "fluxus" } }) do
+		local name, libraryName = target[1], target[2]
+		local library = env
+		if libraryName then
+			library = env[libraryName]
 		end
+
+		if type(library) == "table" and type(library[name]) == "function" then
+			local hooked = interceptRequest(library[name])
+			local assigned = pcall(function()
+				library[name] = hooked
+			end)
+
+			-- Some executors freeze their libraries, so swap in a copy
+			if not assigned and libraryName then
+				pcall(function()
+					local copy = table.clone(library)
+					copy[name] = hooked
+					env[libraryName] = copy
+				end)
+			end
+		end
+	end
+
+	if not hadGlobal then
+		env.request = interceptRequest(originalRequest)
 	end
 end
 
@@ -3717,6 +3743,8 @@ local function saveSettings()
 		for _, setting in ipairs(category.categorySettings) do
 			if setting.current ~= nil then
 				flat[setting.id] = setting.current
+			elseif setting.cleared then
+				flat[setting.id] = "" -- a key bind cleared with Backspace, which would otherwise return to its default
 			end
 		end
 	end
@@ -3758,7 +3786,10 @@ local function assembleSettings()
 
 					-- Type-check before applying: a hand-edited or stale file used to be able to
 					-- put a string where a boolean belonged and take out the feature reading it.
-					if value ~= nil and (setting.current == nil or typeof(value) == typeof(setting.current)) then
+					if value == "" and setting.settingType == "Key" then
+						setting.current = nil
+						setting.cleared = true
+					elseif value ~= nil and (setting.current == nil or typeof(value) == typeof(setting.current)) then
 						setting.current = value
 					end
 				end
@@ -4577,6 +4608,7 @@ track(userInputService.InputBegan:Connect(function(input, processed)
 			if keyName == "Backspace" or keyName == "Delete" then
 				capture.object.InputFrame.InputBox.Text = "No Keybind"
 				capture.data.current = nil
+				capture.data.cleared = true
 			else
 				capture.object.InputFrame.InputBox.Text = keyName
 				capture.data.current = keyName
@@ -4891,6 +4923,10 @@ local function runtime()
 	trackCharacterParts(localPlayer.Character)
 	track(localPlayer.CharacterAdded:Connect(trackCharacterParts))
 	track(localPlayer.CharacterRemoving:Connect(clearCharacterPartTracking))
+	-- The flight and fling movers sit in the character and are destroyed with it
+	track(localPlayer.CharacterRemoving:Connect(function()
+		movers = {}
+	end))
 
 	local noclipWasActive = false
 
@@ -4919,6 +4955,24 @@ local function runtime()
 
 		noclipWasActive = noclipActive
 	end))
+
+	-- Roblox's own control module, for the thumbstick on touch devices
+	local controls
+
+	local function touchMoveVector()
+		if not userInputService.TouchEnabled then
+			return Vector3.zero
+		end
+
+		if not controls then
+			local success, result = pcall(function()
+				return require(localPlayer.PlayerScripts:FindFirstChild("PlayerModule")):GetControls()
+			end)
+			controls = success and result or nil
+		end
+
+		return controls and controls:GetMoveVector() or Vector3.zero
+	end
 
 	track(runService.Heartbeat:Connect(function()
 		if not checkSirius() then
@@ -4986,6 +5040,11 @@ local function runtime()
 				if userInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
 					velocity -= Vector3.yAxis
 				end
+				if velocity == Vector3.zero then
+					local move = touchMoveVector() -- X is right, -Z is forward
+					velocity = camCFrame.RightVector * move.X - camCFrame.LookVector * move.Z
+					rotation *= CFrame.Angles(math.rad(40) * move.Z, 0, math.rad(-40) * move.X)
+				end
 
 				local tweenInfo = TweenInfo.new(0.5)
 				tweenService:Create(bodyVelocity, tweenInfo, { Velocity = velocity * siriusValues.sliders[3].value * 45 }):Play()
@@ -5019,7 +5078,7 @@ local function runtime()
 					local sound = soundInstances[i]
 					if not sound then
 						table.remove(soundInstances, i)
-					elseif gameSettings.MasterVolume * sound.PlaybackLoudness * sound.Volume >= threshold then
+					elseif trackedSounds[sound] ~= "suppressed" and gameSettings.MasterVolume * sound.PlaybackLoudness * sound.Volume >= threshold then
 						if sound.Volume > 0.55 then
 							suppressedSounds[sound.SoundId] = "S"
 							sound.Volume = 0.5
@@ -5034,7 +5093,7 @@ local function runtime()
 							queueNotification("Spatial Shield", "A high-volume audio is being played (" .. sound.Name .. ") and it has been suppressed.", 4483362458)
 							soundSuppressionNotificationCooldown = 15
 						end
-						table.remove(soundInstances, i)
+						trackedSounds[sound] = "suppressed" -- turned down once, still muffled with the rest
 					end
 				end
 			end
@@ -5058,17 +5117,17 @@ local function runtime()
 						-- Drop destroyed/orphaned labels so we stop scanning them.
 						trackedText[text] = nil
 						table.remove(cachedText, i)
-					elseif originalTextValues[text] == nil then
-						-- Only inspect labels we haven't already anonymized.
+					else
+						-- Every label, every pass: games rewrite them, real name included.
 						local raw = text.Text
+						local saved = originalTextValues[text]
 						local lowerText = string.lower(raw)
-						if string.find(lowerText, lowerName, 1, true) or string.find(lowerText, lowerDisplayName, 1, true) then
-							storeOriginalText(text)
+						if not (saved and raw == saved.replacement) and (string.find(lowerText, lowerName, 1, true) or string.find(lowerText, lowerDisplayName, 1, true)) then
 							-- Case-preserving and pattern-safe. The old version lowercased the whole
 							-- label, restored only the first character's case, and passed the raw
 							-- names to gsub as patterns - so a display name containing -, . or %
 							-- either mismatched or errored outright.
-							text.Text = replacePlain(replacePlain(raw, lowerName, randomUsername), lowerDisplayName, randomUsername)
+							anonymiseText(text, replacePlain(replacePlain(raw, lowerName, randomUsername), lowerDisplayName, randomUsername))
 						end
 					end
 				end
@@ -5092,6 +5151,11 @@ local function runtime()
 		return Pro and settingValue("Spatial Shield") == true
 	end
 
+	-- "Muffle audio while unfocused" needs the same list of sounds
+	local function soundsWanted()
+		return spatialShieldWanted() or settingValue("Muffle audio while unfocused") == true
+	end
+
 	local function anonymousWanted()
 		return settingValue("Anonymous Client") == true
 	end
@@ -5100,22 +5164,14 @@ local function runtime()
 		local suppression = suppressedSounds[instance.SoundId]
 		if suppression then
 			instance.Volume = (suppression == "S" and 0.5) or (suppression == "S2" and 0.1) or 0
+		end
+
+		if not soundsWanted() or trackedSounds[instance] then
 			return
 		end
 
-		if not spatialShieldWanted() then
-			return
-		end
-		if trackedSounds[instance] then
-			return
-		end
-
-		-- Keyed by SoundId as before, so one entry per distinct asset rather than per instance
-		if not cachedIds[instance.SoundId] then
-			cachedIds[instance.SoundId] = true
-			trackedSounds[instance] = true
-			table.insert(soundInstances, instance)
-		end
+		trackedSounds[instance] = suppression and "suppressed" or true
+		table.insert(soundInstances, instance)
 	end
 
 	local function registerText(instance)
@@ -5139,7 +5195,7 @@ local function runtime()
 	end
 
 	-- The initial sweep walks the entire DataModel, so only do it when something needs the results
-	if spatialShieldWanted() or anonymousWanted() then
+	if soundsWanted() or anonymousWanted() then
 		task.spawn(function()
 			for _, instance in ipairs(game:GetDescendants()) do
 				pcall(registerDescendant, instance)
@@ -5155,7 +5211,13 @@ local function runtime()
 	end))
 
 	track(game.DescendantRemoving:Connect(function(instance)
-		trackedSounds[instance] = nil
+		if trackedSounds[instance] then
+			trackedSounds[instance] = nil
+			local position = table.find(soundInstances, instance)
+			if position then
+				table.remove(soundInstances, position)
+			end
+		end
 		trackedText[instance] = nil
 	end))
 
@@ -5173,6 +5235,18 @@ local function runtime()
 			end
 			descendantSweepPending = false
 		end)
+	end
+
+	-- The Idled connections Anti Idle has switched off, and nobody else's
+	local idleDisabled = {}
+
+	local function restoreIdleConnections()
+		for connection in pairs(idleDisabled) do
+			pcall(function()
+				connection:Enable()
+			end)
+		end
+		table.clear(idleDisabled)
 	end
 
 	-- Teardown. The old exit path only released the ESP folder, the DescendantAdded hook and the
@@ -5218,6 +5292,24 @@ local function runtime()
 		pcall(restoreCamera)
 		pcall(removeReverbs, 0.1)
 		pcall(blurSignature, false)
+		restoreIdleConnections()
+
+		-- Home's own blur, and whatever flight left in the character
+		pcall(function()
+			local homeBlur = lighting:FindFirstChild("HomeBlur")
+			if homeBlur then
+				homeBlur:Destroy()
+			end
+		end)
+		for _, mover in ipairs(movers) do
+			pcall(mover.Destroy, mover)
+		end
+		movers = {}
+		if siriusValues.actions[2].enabled then
+			pcall(function()
+				localPlayer.Character:FindFirstChildOfClass("Humanoid").PlatformStand = false
+			end)
+		end
 
 		-- Put back everything Sirius changed globally
 		if setFpsCap then
@@ -5230,11 +5322,11 @@ local function runtime()
 			camera.FieldOfView = baseFieldOfView
 		end)
 
-		for _, coreUI in ipairs(env.cachedCoreUI or {}) do
+		for _, coreUI in ipairs(cachedCoreUI) do
 			pcall(starterGui.SetCoreGuiEnabled, starterGui, Enum.CoreGuiType[coreUI], true)
 		end
 
-		for _, cachedUI in ipairs(env.cachedInGameUI or {}) do
+		for _, cachedUI in ipairs(cachedInGameUI) do
 			pcall(function()
 				if cachedUI.Parent then
 					cachedUI.Enabled = true
@@ -5244,7 +5336,7 @@ local function runtime()
 	end
 
 	local lastAnonymousWanted = anonymousWanted()
-	local lastSpatialWanted = spatialShieldWanted()
+	local lastSoundsWanted = soundsWanted()
 
 	while task.wait(1) do
 		if not checkSirius() then
@@ -5260,21 +5352,25 @@ local function runtime()
 			task.spawn(UpdateHome)
 
 			-- Backfill tracking when either consumer is switched on mid-session
-			local anonymousNow, spatialNow = anonymousWanted(), spatialShieldWanted()
-			if (anonymousNow and not lastAnonymousWanted) or (spatialNow and not lastSpatialWanted) then
+			local anonymousNow, soundsNow = anonymousWanted(), soundsWanted()
+			if (anonymousNow and not lastAnonymousWanted) or (soundsNow and not lastSoundsWanted) then
 				refreshDescendantTracking()
 			end
-			lastAnonymousWanted, lastSpatialWanted = anonymousNow, spatialNow
+			lastAnonymousWanted, lastSoundsWanted = anonymousNow, soundsNow
 
 			if getConnectionsFor then
 				local antiIdle = settingValue("Anti Idle")
 				pcall(function()
-					for _, connection in getConnectionsFor(localPlayer.Idled) do
-						if antiIdle then
-							connection:Disable()
-						else
-							connection:Enable()
+					if antiIdle then
+						for _, connection in getConnectionsFor(localPlayer.Idled) do
+							-- One already off was switched off by someone else, so it isn't ours to restore
+							if connection.Enabled ~= false then
+								connection:Disable()
+								idleDisabled[connection] = true
+							end
 						end
+					else
+						restoreIdleConnections()
 					end
 				end)
 			end
